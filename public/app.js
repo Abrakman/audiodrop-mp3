@@ -2,6 +2,9 @@
   const YOUTUBE_RE =
     /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?[^\s]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})|youtu\.be\/[\w-]{6,})([^\s]*)?$/i;
 
+  const YOUTUBE_GLOBAL_RE =
+    /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?[^\s,"'<>]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})|youtu\.be\/[\w-]{6,})(?:[^\s,"'<>]*)?/gi;
+
   const state = {
     bitrate: "128",
     autoDownload: localStorage.getItem("audiodrop.auto") !== "false",
@@ -11,6 +14,8 @@
     activeJobEntry: null,
     eventSource: null,
     pollTimer: null,
+    queue: [],
+    queueSeq: 1,
     history: [],
     currentTrackFilename: null,
     isBusy: false,
@@ -49,6 +54,10 @@
   const jobDoneActions = document.getElementById("job-done-actions");
   const btnJobPlay = document.getElementById("btn-job-play");
   const btnJobRedownload = document.getElementById("btn-job-redownload");
+  const queuePanel = document.getElementById("queue-panel");
+  const queueCount = document.getElementById("queue-count");
+  const queueList = document.getElementById("queue-list");
+  const btnClearQueue = document.getElementById("btn-clear-queue");
 
   const historyList = document.getElementById("history-list");
   const historyEmpty = document.getElementById("history-empty");
@@ -376,6 +385,62 @@
     }
   }
 
+  function extractYouTubeUrls(rawText) {
+    const matches = String(rawText || "").match(YOUTUBE_GLOBAL_RE) || [];
+    const seen = new Set();
+    const out = [];
+    for (const m of matches) {
+      const clean = m.trim().replace(/[).,;]+$/, "");
+      if (YOUTUBE_RE.test(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  function autoResizeInput() {
+    urlInput.style.height = "auto";
+    urlInput.style.height = `${Math.min(urlInput.scrollHeight, 140)}px`;
+  }
+
+  function renderQueue() {
+    queueCount.textContent = String(state.queue.length);
+    if (state.queue.length === 0) {
+      queuePanel.classList.add("hidden");
+      queueList.innerHTML = "";
+      return;
+    }
+    activeJobSection.classList.remove("hidden");
+    queuePanel.classList.remove("hidden");
+    queueList.innerHTML = state.queue
+      .map(
+        (item, idx) => `
+        <div class="queue-item" data-qid="${item.id}">
+          <span class="queue-index">#${idx + 1}</span>
+          <span class="queue-url" title="${escapeHtml(item.url)}">${escapeHtml(item.url)}</span>
+          <button class="queue-remove" type="button" data-action="remove-queue" title="Quitar de la cola" aria-label="Quitar de la cola">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  function updateSubmitButtonLabel() {
+    const label = btnSubmit.querySelector(".btn-text");
+    if (!label) return;
+    if (state.isBusy) {
+      label.textContent = "Añadir a la cola";
+    } else {
+      label.textContent = "Añadir a la cola";
+    }
+  }
+
   function closeEventSource() {
     if (state.eventSource) {
       state.eventSource.close();
@@ -390,14 +455,16 @@
   function finishJob(data) {
     closeEventSource();
     state.isBusy = false;
-    btnSubmit.disabled = false;
-    btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
+    updateSubmitButtonLabel();
     if (data.status === "done") {
       toast(`Descargado: ${data.title}`, "success");
       triggerBrowserDownload(data.download_url, data.filename);
       loadHistory();
     } else if (data.status === "error") {
       toast(data.error || "Error al convertir el audio.", "error");
+    }
+    if (state.queue.length > 0) {
+      setTimeout(() => processQueue(), 400);
     }
   }
 
@@ -420,26 +487,53 @@
     }, 1200);
   }
 
-  async function startDownload(rawUrl) {
-    const url = (rawUrl ?? urlInput.value).trim();
-    if (!url) {
-      setError("Introduce o pega una dirección de YouTube.");
+  function enqueueUrls(rawText) {
+    const text = (rawText ?? urlInput.value).trim();
+    if (!text) {
+      setError("Introduce o pega una o varias direcciones de YouTube.");
       urlInput.focus();
       return;
     }
-    if (!YOUTUBE_RE.test(url)) {
-      setError("La dirección no parece un enlace válido de YouTube.");
-      return;
-    }
-    if (state.isBusy) {
-      toast("Espera un momento a que finalice la descarga actual.", "info");
+    const urls = extractYouTubeUrls(text);
+    if (urls.length === 0) {
+      setError("No se encontró ninguna dirección válida de YouTube.");
       return;
     }
 
     setError("");
+    let added = 0;
+    for (const url of urls) {
+      state.queue.push({ id: state.queueSeq++, url });
+      added++;
+    }
+
+    urlInput.value = "";
+    autoResizeInput();
+    updateClearButton();
+    renderQueue();
+
+    if (state.isBusy) {
+      toast(
+        added === 1
+          ? `Enlace añadido a la cola (#${state.queue.length})`
+          : `${added} enlaces añadidos a la cola`,
+        "info"
+      );
+    } else if (added > 1) {
+      toast(`${added} enlaces en cola. Descargando por orden…`, "info");
+    }
+
+    processQueue();
+  }
+
+  async function processQueue() {
+    if (state.isBusy || state.queue.length === 0) return;
+
+    const next = state.queue.shift();
+    renderQueue();
+
     state.isBusy = true;
-    btnSubmit.disabled = true;
-    btnSubmit.querySelector(".btn-text").textContent = "Procesando…";
+    updateSubmitButtonLabel();
     closeEventSource();
 
     try {
@@ -447,7 +541,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          url,
+          url: next.url,
           bitrate: "128",
           embed_metadata: state.embedMeta,
           embed_thumbnail: state.embedThumb,
@@ -488,36 +582,47 @@
       };
     } catch (err) {
       state.isBusy = false;
-      btnSubmit.disabled = false;
-      btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
-      setError(err.message || "Error inesperado.");
+      updateSubmitButtonLabel();
       toast(err.message || "Error al iniciar la descarga.", "error");
+      if (state.queue.length > 0) {
+        setTimeout(() => processQueue(), 600);
+      }
     }
   }
 
   // Event Listeners
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    startDownload();
+    enqueueUrls();
+  });
+
+  urlInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      enqueueUrls();
+    }
   });
 
   urlInput.addEventListener("input", () => {
     setError("");
+    autoResizeInput();
     updateClearButton();
   });
 
   urlInput.addEventListener("paste", () => {
     setTimeout(() => {
+      autoResizeInput();
       updateClearButton();
       const val = urlInput.value.trim();
-      if (state.autoDownload && YOUTUBE_RE.test(val) && !state.isBusy) {
-        startDownload(val);
+      if (state.autoDownload && extractYouTubeUrls(val).length > 0) {
+        enqueueUrls(val);
       }
     }, 30);
   });
 
   btnClear.addEventListener("click", () => {
     urlInput.value = "";
+    autoResizeInput();
     setError("");
     updateClearButton();
     urlInput.focus();
@@ -531,15 +636,32 @@
         return;
       }
       urlInput.value = text;
+      autoResizeInput();
       updateClearButton();
       setError("");
-      if (state.autoDownload && YOUTUBE_RE.test(text) && !state.isBusy) {
-        startDownload(text);
+      if (state.autoDownload && extractYouTubeUrls(text).length > 0) {
+        enqueueUrls(text);
       }
     } catch {
       urlInput.focus();
       toast("No se pudo leer el portapapeles. Pega con Ctrl+V.", "info");
     }
+  });
+
+  queueList.addEventListener("click", (e) => {
+    const btn = e.target.closest('button[data-action="remove-queue"]');
+    if (!btn) return;
+    const itemEl = btn.closest(".queue-item");
+    const qid = Number(itemEl?.dataset.qid);
+    if (!qid) return;
+    state.queue = state.queue.filter((q) => q.id !== qid);
+    renderQueue();
+  });
+
+  btnClearQueue.addEventListener("click", () => {
+    state.queue = [];
+    renderQueue();
+    toast("Cola vaciada.", "info");
   });
 
   // Drag & Drop URL support
@@ -562,12 +684,13 @@
       ""
     ).trim();
     if (text) {
-      urlInput.value = text;
-      updateClearButton();
-      if (YOUTUBE_RE.test(text)) {
-        startDownload(text);
+      if (extractYouTubeUrls(text).length > 0) {
+        enqueueUrls(text);
       } else {
-        setError("El texto soltado no es una dirección de YouTube válida.");
+        urlInput.value = text;
+        autoResizeInput();
+        updateClearButton();
+        setError("El texto soltado no contiene ninguna dirección válida de YouTube.");
       }
     }
   });
