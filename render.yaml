@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: audiodrop-mp3
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: MAX_FILE_AGE_HOURS
+        value: "24"
+      - key: MAX_CONCURRENT_JOBS
+        value: "2"
