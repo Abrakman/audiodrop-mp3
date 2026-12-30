@@ -45,8 +45,8 @@ elif COOKIES_B64_ENV:
     except Exception:
         COOKIES_CACHE_PATH = None
 
-FIXED_BITRATE = "192"
-ALLOWED_BITRATES = {"192"}
+FIXED_BITRATE = "128"
+ALLOWED_BITRATES = {"128"}
 YOUTUBE_URL_RE = re.compile(
     r"^https?://(www\.|m\.|music\.)?(youtube\.com/(watch\?[^\s]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})|youtu\.be/[\w-]{6,})([^\s]*)?$",
     re.IGNORECASE,

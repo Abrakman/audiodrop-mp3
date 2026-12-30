@@ -3,7 +3,7 @@
     /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?[^\s]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})|youtu\.be\/[\w-]{6,})([^\s]*)?$/i;
 
   const state = {
-    bitrate: "192",
+    bitrate: "128",
     autoDownload: localStorage.getItem("audiodrop.auto") !== "false",
     embedMeta: localStorage.getItem("audiodrop.meta") !== "false",
     embedThumb: localStorage.getItem("audiodrop.thumb") !== "false",
@@ -448,7 +448,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url,
-          bitrate: "192",
+          bitrate: "128",
           embed_metadata: state.embedMeta,
           embed_thumbnail: state.embedThumb,
         }),
