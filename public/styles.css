@@ -449,6 +449,17 @@ body {
   color: var(--text-muted);
 }
 
+.fixed-quality-pill {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--accent-bright);
+  background: var(--accent-dim);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  padding: 5px 11px;
+  border-radius: 9px;
+}
+
 .segmented {
   display: inline-flex;
   background: #0c1017;

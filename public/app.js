@@ -3,13 +3,14 @@
     /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?[^\s]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})|youtu\.be\/[\w-]{6,})([^\s]*)?$/i;
 
   const state = {
-    bitrate: localStorage.getItem("audiodrop.bitrate") || "320",
+    bitrate: "192",
     autoDownload: localStorage.getItem("audiodrop.auto") !== "false",
     embedMeta: localStorage.getItem("audiodrop.meta") !== "false",
     embedThumb: localStorage.getItem("audiodrop.thumb") !== "false",
     activeJobId: null,
     activeJobEntry: null,
     eventSource: null,
+    pollTimer: null,
     history: [],
     currentTrackFilename: null,
     isBusy: false,
@@ -380,6 +381,43 @@
       state.eventSource.close();
       state.eventSource = null;
     }
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function finishJob(data) {
+    closeEventSource();
+    state.isBusy = false;
+    btnSubmit.disabled = false;
+    btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
+    if (data.status === "done") {
+      toast(`Descargado: ${data.title}`, "success");
+      triggerBrowserDownload(data.download_url, data.filename);
+      loadHistory();
+    } else if (data.status === "error") {
+      toast(data.error || "Error al convertir el audio.", "error");
+    }
+  }
+
+  function startPollingFallback(jobId) {
+    if (state.pollTimer) return;
+    state.pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        renderJob(data);
+        if (data.status === "done" || data.status === "error") {
+          finishJob(data);
+        }
+      } catch {
+        // Retry on next tick
+      }
+    }, 1200);
   }
 
   async function startDownload(rawUrl) {
@@ -410,7 +448,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url,
-          bitrate: state.bitrate,
+          bitrate: "192",
           embed_metadata: state.embedMeta,
           embed_thumbnail: state.embedThumb,
         }),
@@ -430,20 +468,8 @@
         try {
           const data = JSON.parse(event.data);
           renderJob(data);
-          if (data.status === "done") {
-            closeEventSource();
-            state.isBusy = false;
-            btnSubmit.disabled = false;
-            btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
-            toast(`Descargado: ${data.title}`, "success");
-            triggerBrowserDownload(data.download_url, data.filename);
-            loadHistory();
-          } else if (data.status === "error") {
-            closeEventSource();
-            state.isBusy = false;
-            btnSubmit.disabled = false;
-            btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
-            toast(data.error || "Error al convertir el audio.", "error");
+          if (data.status === "done" || data.status === "error") {
+            finishJob(data);
           }
         } catch {
           // Malformed SSE chunk
@@ -451,11 +477,13 @@
       };
 
       es.onerror = () => {
-        closeEventSource();
-        if (state.isBusy) {
-          state.isBusy = false;
-          btnSubmit.disabled = false;
-          btnSubmit.querySelector(".btn-text").textContent = "Descargar MP3";
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+        // Seamless fallback to polling so long conversions over tunnels never freeze
+        if (state.isBusy && state.activeJobId) {
+          startPollingFallback(state.activeJobId);
         }
       };
     } catch (err) {

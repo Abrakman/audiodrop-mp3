@@ -45,7 +45,8 @@ elif COOKIES_B64_ENV:
     except Exception:
         COOKIES_CACHE_PATH = None
 
-ALLOWED_BITRATES = {"128", "192", "256", "320"}
+FIXED_BITRATE = "192"
+ALLOWED_BITRATES = {"192"}
 YOUTUBE_URL_RE = re.compile(
     r"^https?://(www\.|m\.|music\.)?(youtube\.com/(watch\?[^\s]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})|youtu\.be/[\w-]{6,})([^\s]*)?$",
     re.IGNORECASE,
@@ -324,7 +325,9 @@ def run_download_job(
             "--audio-format",
             "mp3",
             "--audio-quality",
-            f"{bitrate}K",
+            f"{FIXED_BITRATE}K",
+            "--postprocessor-args",
+            "ExtractAudio:-threads 0 -compression_level 5",
             "--ffmpeg-location",
             str(Path(ffmpeg).parent),
             "--progress-template",
@@ -355,53 +358,106 @@ def run_download_job(
             creationflags=creationflags,
         )
 
-        last_error_line = ""
-        assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("PROG|"):
-                parts = line.split("|")
-                pct_str = parts[1].strip().replace("%", "") if len(parts) > 1 else ""
-                speed_str = parts[2].strip() if len(parts) > 2 else ""
-                eta_str = parts[3].strip() if len(parts) > 3 else ""
-                try:
-                    pct = float(pct_str)
-                except ValueError:
-                    pct = None
-                scaled = 8 + (pct * 0.77) if pct is not None else None
-                fields: dict[str, Any] = {
-                    "status": "downloading",
-                    "speed": speed_str if speed_str and speed_str != "NA" else "",
-                    "eta": eta_str if eta_str and eta_str != "NA" else "",
-                    "message": "Descargando audio de alta calidad...",
-                }
-                if scaled is not None:
-                    fields["progress"] = round(min(max(scaled, 8), 85), 1)
-                update_job(job_id, **fields)
-            elif "[ExtractAudio]" in line or "Destination:" in line and line.endswith(".mp3"):
-                update_job(
-                    job_id,
-                    status="converting",
-                    progress=90,
-                    speed="",
-                    eta="",
-                    message=f"Convirtiendo a MP3 ({bitrate} kbps)...",
-                )
-            elif "[EmbedThumbnail]" in line or "[Metadata]" in line:
-                update_job(
-                    job_id,
-                    status="converting",
-                    progress=96,
-                    speed="",
-                    eta="",
-                    message="Añadiendo carátula y metadatos ID3...",
-                )
-            elif line.startswith("ERROR:"):
-                last_error_line = line.removeprefix("ERROR:").strip()
+        duration_sec = float(info.get("duration") or 0)
+        estimated_mp3_bytes = duration_sec * (int(FIXED_BITRATE) * 1000 / 8.0) if duration_sec > 0 else 0
+        final_mp3_path = DOWNLOADS_DIR / final_filename
+        converting_flag = threading.Event()
+        stop_monitor = threading.Event()
 
-        return_code = proc.wait()
+        def monitor_conversion() -> None:
+            started_at = 0.0
+            while not stop_monitor.is_set():
+                if converting_flag.is_set():
+                    if started_at == 0.0:
+                        started_at = time.time()
+                    try:
+                        cur_size = final_mp3_path.stat().st_size if final_mp3_path.is_file() else 0
+                    except OSError:
+                        cur_size = 0
+                    cur_mb = cur_size / (1024 * 1024)
+                    elapsed = max(0.1, time.time() - started_at)
+                    speed_mb = cur_mb / elapsed
+                    if estimated_mp3_bytes > 0 and cur_size > 0:
+                        est_mb = estimated_mp3_bytes / (1024 * 1024)
+                        ratio = min(0.99, cur_size / estimated_mp3_bytes)
+                        prog = round(86 + ratio * 9.5, 1)
+                        rem_mb = max(0.0, est_mb - cur_mb)
+                        eta_s = int(rem_mb / speed_mb) if speed_mb > 0.05 else 0
+                        eta_txt = format_duration(eta_s) if eta_s > 0 else ""
+                        update_job(
+                            job_id,
+                            status="converting",
+                            progress=prog,
+                            speed=f"{speed_mb:.1f} MB/s" if speed_mb > 0.05 else "",
+                            eta=eta_txt,
+                            message=f"Convirtiendo a MP3 ({FIXED_BITRATE} kbps) · {cur_mb:.1f} / {est_mb:.1f} MB",
+                        )
+                    elif cur_size > 0:
+                        update_job(
+                            job_id,
+                            status="converting",
+                            progress=90,
+                            speed=f"{speed_mb:.1f} MB/s" if speed_mb > 0.05 else "",
+                            message=f"Convirtiendo a MP3 ({FIXED_BITRATE} kbps) · {cur_mb:.1f} MB",
+                        )
+                stop_monitor.wait(1.0)
+
+        monitor_thread = threading.Thread(target=monitor_conversion, daemon=True)
+        monitor_thread.start()
+
+        last_error_line = ""
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith("PROG|"):
+                    parts = line.split("|")
+                    pct_str = parts[1].strip().replace("%", "") if len(parts) > 1 else ""
+                    speed_str = parts[2].strip() if len(parts) > 2 else ""
+                    eta_str = parts[3].strip() if len(parts) > 3 else ""
+                    try:
+                        pct = float(pct_str)
+                    except ValueError:
+                        pct = None
+                    scaled = 8 + (pct * 0.77) if pct is not None else None
+                    fields: dict[str, Any] = {
+                        "status": "downloading",
+                        "speed": speed_str if speed_str and speed_str != "NA" else "",
+                        "eta": eta_str if eta_str and eta_str != "NA" else "",
+                        "message": "Descargando audio...",
+                    }
+                    if scaled is not None:
+                        fields["progress"] = round(min(max(scaled, 8), 85), 1)
+                    update_job(job_id, **fields)
+                elif "[ExtractAudio]" in line or ("Destination:" in line and line.endswith(".mp3")):
+                    converting_flag.set()
+                    update_job(
+                        job_id,
+                        status="converting",
+                        progress=86,
+                        speed="",
+                        eta="",
+                        message=f"Convirtiendo a MP3 ({FIXED_BITRATE} kbps)...",
+                    )
+                elif "[EmbedThumbnail]" in line or "[Metadata]" in line:
+                    converting_flag.clear()
+                    update_job(
+                        job_id,
+                        status="converting",
+                        progress=97,
+                        speed="",
+                        eta="",
+                        message="Añadiendo carátula y metadatos ID3...",
+                    )
+                elif line.startswith("ERROR:"):
+                    last_error_line = line.removeprefix("ERROR:").strip()
+
+            return_code = proc.wait()
+        finally:
+            stop_monitor.set()
+            monitor_thread.join(timeout=2.0)
         if return_code != 0:
             raise RuntimeError(
                 last_error_line or f"yt-dlp finalizó con código {return_code}."
@@ -568,9 +624,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
                 cleanup_old_downloads()
 
-                bitrate = str(body.get("bitrate", "320")).strip()
-                if bitrate not in ALLOWED_BITRATES:
-                    bitrate = "320"
+                bitrate = FIXED_BITRATE
                 embed_metadata = bool(body.get("embed_metadata", True))
                 embed_thumbnail = bool(body.get("embed_thumbnail", True))
 
@@ -653,6 +707,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         last_payload = ""
+        last_ping = time.time()
         try:
             while True:
                 job = get_job(job_id)
@@ -663,9 +718,15 @@ class AppHandler(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     last_payload = payload
+                    last_ping = time.time()
+                elif time.time() - last_ping >= 2.0:
+                    # Keep-alive heartbeat so reverse proxies (localhost.run, etc.) never drop the SSE stream
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    last_ping = time.time()
                 if job["status"] in ("done", "error"):
                     break
-                time.sleep(0.25)
+                time.sleep(0.35)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
