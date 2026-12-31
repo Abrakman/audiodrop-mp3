@@ -805,6 +805,10 @@ class AppHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     port_env = os.environ.get("PORT", "")
     port = int(port_env) if port_env else 8765
     default_host = "0.0.0.0" if port_env else "127.0.0.1"
